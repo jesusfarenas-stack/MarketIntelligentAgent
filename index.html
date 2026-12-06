@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FJA / TRADING AGENT PRO · v4.0 Cohete</title>
+<title>FJA / TRADING AGENT PRO · v4.2 Cohete</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1019;--panel:#111b29;--line:#26364a;--muted:#a0afc4;--text:#eaf2ff;--teal:#52dfc2;--red:#ff8190;--amber:#ffc76b;--blue:#77aaff}
 *{box-sizing:border-box}
@@ -51,6 +51,8 @@ button.primary{background:#1f3b34;border-color:var(--teal);color:var(--teal);fon
 .bt-table th{color:var(--muted)}
 .testline{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line);font-size:12px}
 .testline:last-child{border:0}
+.gate .use{display:flex;gap:6px;align-items:center;font-size:11px;white-space:nowrap;cursor:pointer;color:var(--text)}
+.gate .use input{accent-color:var(--teal)}
 details{margin-top:14px}
 summary{cursor:pointer;color:var(--blue)}
 p{line-height:1.5;margin:8px 0}
@@ -97,7 +99,7 @@ p{line-height:1.5;margin:8px 0}
 <header>
   <div>
     <h1>FJA / TRADING AGENT PRO</h1>
-    <small>COHETE DE 6 CONFIRMACIONES · SMC + EMA + RSI + MACD · v4.0</small>
+    <small>COHETE DE 6 CONFIRMACIONES · SMC + EMA + RSI + MACD · v4.2</small>
   </div>
   <span class="tag">NO EJECUTA ÓRDENES</span>
 </header>
@@ -153,7 +155,8 @@ p{line-height:1.5;margin:8px 0}
   </div>
   <p style="margin:10px 0 0"><small id="lastUpdate">Sin actualizar</small> · <small id="nextUpdate"></small></p>
   <p style="margin:4px 0 0"><small id="credits"></small></p>
-  <p class="kid" style="margin:6px 0 0">AUTO ya no pregunta cada minuto: espera a que se cierre cada vela. Así no se gastan los créditos gratis.</p>
+  <p style="margin:4px 0 0"><small id="autoPlan" class="up"></small></p>
+  <p class="kid" style="margin:6px 0 0">AUTO se enciende solo y reparte los 800 créditos del día únicamente en las horas en que el mercado está abierto. Cuando el mercado cierra, el agente descansa y despierta solo al abrir. Deja esta página abierta.</p>
 </div>
 
 <div class="layout">
@@ -165,6 +168,7 @@ p{line-height:1.5;margin:8px 0}
       <div><small id="priceLabel">PRECIO · ÚLTIMA VELA CERRADA</small><div class="big" id="price">—</div></div>
       <div style="text-align:right"><small id="assetLabel">—</small><br><small id="candleTime"></small></div>
     </div>
+    <small id="livePrice"></small>
     <svg id="chart" class="chart" viewBox="0 0 720 300" role="img" aria-label="Gráfico de velas, medias móviles y niveles"></svg>
     <div class="legend">
       <span style="--c:#52dfc2">EMA 20 (línea rápida)</span>
@@ -231,6 +235,20 @@ p{line-height:1.5;margin:8px 0}
     <div id="btResult" aria-live="polite"></div>
   </div>
 
+  <!-- OPTIMIZACIONES -->
+  <div class="panel">
+    <div class="head">
+      <h2>🧪 LAS 3 OPTIMIZACIONES · TÚ DECIDES</h2>
+      <button id="optBtn">Comparar con el pasado</button>
+    </div>
+    <div class="kidbox">
+      <p>Son 3 ideas para mejorar el cohete. Empiezan <b>apagadas</b>. Primero las probamos con el pasado y, si te convencen, marcas <b>"Usar en vivo"</b>.</p>
+    </div>
+    <div id="optList"></div>
+    <p class="muted">La comparación usa las mismas velas y el mismo costo para las 5 variantes (base, cada idea sola y las 3 juntas). Gasta 1 crédito con datos reales.</p>
+    <div id="optResult" aria-live="polite"></div>
+  </div>
+
   <!-- TRADINGVIEW -->
   <div class="panel">
     <h2>GRÁFICO TRADINGVIEW</h2>
@@ -290,6 +308,7 @@ p{line-height:1.5;margin:8px 0}
       <div class="metric"><small>Take Profit</small><b id="takeProfit" class="up">—</b></div>
     </div>
     <p class="kid">Entrada = donde empezaría. Stop = salida de emergencia. Take Profit = la meta (el doble de lejos que el stop).</p>
+    <p class="kid" id="beNote" hidden>Break-even activo: cuando una vela cierre ganando 1R, el stop pasa al precio de entrada.</p>
     <small id="orderStatus">Sin orden</small>
   </div>
 
@@ -364,6 +383,54 @@ function utcString(ms) {
   return new Date(ms).toISOString().replace("T", " ").slice(0, 19);
 }
 
+/* ---------- Horario de mercado (hora de Nueva York, con horario de verano) ----------
+   Forex: domingo 17:00 → viernes 17:00 NY. Metales: igual, con pausa diaria 17:00–18:00 NY
+   (domingo abren 18:00). Cripto: 24/7. */
+
+const NY_FORMAT = typeof Intl !== "undefined"
+  ? new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+  : null;
+
+function nyTime(ms) {
+  const parts = NY_FORMAT.formatToParts(new Date(ms)), get = t => parts.find(p => p.type === t).value;
+  return { day: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(get("weekday")), hour: Number(get("hour")) % 24 };
+}
+
+function isMarketOpen(market, ms) {
+  if (market === "crypto") return true;
+  const { day, hour } = nyTime(ms);
+  if (day === 6) return false;
+  if (day === 0) return hour >= (market === "metals" ? 18 : 17);
+  if (day === 5) return hour < 17;
+  if (market === "metals" && hour === 17) return false;
+  return true;
+}
+
+const STEP5 = 300000;
+
+function openMsBetween(market, from, to) {
+  let total = 0;
+  for (let t = from; t < to; t += STEP5) if (isMarketOpen(market, t)) total += Math.min(to, t + STEP5) - t;
+  return total;
+}
+
+function nextOpenTime(market, from) {
+  let t = Math.ceil(from / STEP5) * STEP5;
+  for (let i = 0; i < 4 * 288; i++, t += STEP5) if (isMarketOpen(market, t)) return t;
+  return from + 3600000;
+}
+
+/* Reparte los créditos que quedan hoy (día UTC, como Twelve Data) entre
+   el tiempo de mercado abierto que queda hoy. */
+function autoPlan(market, now, creditsLeft, minGap = 10000) {
+  if (!isMarketOpen(market, now)) return { closed: true, at: nextOpenTime(market, now) + 60000 };
+  const dayEnd = Math.floor(now / 86400000) * 86400000 + 86400000;
+  if (creditsLeft <= 0) return { exhausted: true, at: dayEnd + 60000 };
+  const openLeft = openMsBetween(market, now, dayEnd);
+  const spacing = Math.max(minGap, openLeft / creditsLeft);
+  return { at: now + spacing, spacing, openLeft };
+}
+
 /* ---------- Indicadores ---------- */
 
 function ema(values, period) {
@@ -429,6 +496,43 @@ function atr(candles, period = 14) {
   for (let i = period; i < ranges.length; i++) avg = (avg * (period - 1) + ranges[i]) / period;
   return avg;
 }
+
+/* ADX(14) de Wilder: mide la fuerza de la tendencia (no su dirección). */
+function adx(candles, period = 14) {
+  if (candles.length < period * 2 + 1) return null;
+  const tr = [], plus = [], minus = [];
+  for (let i = 1; i < candles.length; i++) {
+    const c = candles[i], p = candles[i - 1], up = c.high - p.high, down = p.low - c.low;
+    tr.push(Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close)));
+    plus.push(up > down && up > 0 ? up : 0);
+    minus.push(down > up && down > 0 ? down : 0);
+  }
+  const smooth = arr => {
+    let v = arr.slice(0, period).reduce((a, b) => a + b, 0) / period;
+    const out = [v];
+    for (let i = period; i < arr.length; i++) { v = (v * (period - 1) + arr[i]) / period; out.push(v); }
+    return out;
+  };
+  const p = smooth(plus), m = smooth(minus);
+  const dx = p.map((v, i) => v + m[i] === 0 ? 0 : 100 * Math.abs(v - m[i]) / (v + m[i]));
+  if (dx.length < period) return null;
+  const a = smooth(dx);
+  return a[a.length - 1];
+}
+
+/* ---------- Las 3 optimizaciones (de los laboratorios de la plantilla 3.6) ---------- */
+
+const OPTIMIZATIONS = [
+  { key: "ema200", name: "1 · Tendencia grande (EMA 200)",
+    kid: "Nadar a favor del río: comprar solo si el precio está arriba de la línea larga y vender solo si está abajo.",
+    tech: "BUY: cierre > EMA 200 · SELL: cierre < EMA 200 · Plantilla 3.6: filtro de dirección" },
+  { key: "adx", name: "2 · Fuerza del mercado (ADX > 25)",
+    kid: "No jugar cuando el mercado está dormido o da vueltas en el mismo lugar.",
+    tech: "ADX(14) > 25 · Plantilla 3.6: filtro de fuerza" },
+  { key: "be", name: "3 · Stop a la entrada (break-even en 1R)",
+    kid: "Cuando ya vas ganando 1, mueves la salida de emergencia al punto de partida. Esa operación ya no puede perder (aunque tampoco llega siempre a la meta).",
+    tech: "Al cierre con +1R, stop = entrada + costo desde la vela siguiente · Plantilla 3.6: laboratorio de riesgo" }
+];
 
 /* ---------- Estructura ---------- */
 
@@ -553,18 +657,28 @@ function analyzeCandles(candles, intervalMinutes, opts = {}) {
       kid: "¿Tiene fuerza ahora mismo?",
       tech: "RSI 52–75 / 25–48 · MACD · impulso 0.8 ATR" }
   ];
-  const passed = confirmations.filter(c => c.ok).length;
+  const filters = opts.filters || {};
+  const ema200 = filters.ema200 ? ema(closes, 200) : null;
+  const adx14 = filters.adx ? adx(candles, 14) : null;
+  if (filters.ema200) confirmations.push({ key: "ema200", extra: true, name: "Extra · EMA 200",
+    ok: Number.isFinite(ema200) && (isBuy ? last.close > ema200 : isSell ? last.close < ema200 : false),
+    kid: "¿Vamos a favor de la tendencia grande?", tech: "Cierre vs EMA 200" });
+  if (filters.adx) confirmations.push({ key: "adx", extra: true, name: "Extra · ADX > 25",
+    ok: Number.isFinite(adx14) && adx14 > 25,
+    kid: "¿El mercado tiene fuerza de verdad?", tech: "ADX(14) = " + (Number.isFinite(adx14) ? adx14.toFixed(1) : "—") });
+
+  const passed = confirmations.filter(c => c.ok).length, total = confirmations.length;
 
   const now = opts.now ?? Date.now();
   const closeTime = parseDate(last.datetime).getTime() + intervalMinutes * 60000;
   const age = now - closeTime;
   const fresh = opts.ignoreFreshness ? true : Number.isFinite(age) && age >= 0 && age <= intervalMinutes * 60000 * 3;
-  const ready = passed === 6 && retest.recent && fresh;
-  const progress = ready ? 100 : Math.min(95, Math.round(passed / 6 * 100));
+  const ready = passed === total && retest.recent && fresh;
+  const progress = ready ? 100 : Math.min(95, Math.round(passed / total * 100));
 
   return {
     last, candles, ema20, ema50, rsi14, macd: m, atr14, smc, impulse, direction, trendScore,
-    strength: Math.min(100, Math.max(buy, sell)), breakout, retest, confirmations, passed, progress, ready, fresh
+    strength: Math.min(100, Math.max(buy, sell)), breakout, retest, confirmations, passed, total, progress, ready, fresh, ema200, adx14
   };
 }
 
@@ -599,17 +713,22 @@ function aggregate10Minutes(candles) {
 /* Simula una operación abierta en la apertura de la vela k.
    Reglas: hueco a través del stop o la meta sale en la apertura;
    si stop y meta caen en la misma vela, cuenta el stop (conservador). */
-function simulateTrade(candles, k, side, stop, maxBars, cost) {
+function simulateTrade(candles, k, side, stop, maxBars, cost, breakEven = false) {
   const entry = candles[k].open, risk = side * (entry - stop);
   if (!(risk > 0)) return null;
   const target = entry + side * 2 * risk;
-  let j = k, exit = null, reason = "tiempo";
+  let j = k, exit = null, reason = "tiempo", cur = stop, moved = false;
   for (; j < candles.length && j < k + maxBars; j++) {
-    const x = candles[j];
-    if (side * (x.open - stop) <= 0) { exit = x.open; reason = "stop"; break; }
+    const x = candles[j], stopName = moved ? "BE" : "stop";
+    if (side * (x.open - cur) <= 0) { exit = x.open; reason = stopName; break; }
     if (side * (x.open - target) >= 0) { exit = x.open; reason = "meta"; break; }
-    if (side === 1 ? x.low <= stop : x.high >= stop) { exit = stop; reason = "stop"; break; }
+    if (side === 1 ? x.low <= cur : x.high >= cur) { exit = cur; reason = stopName; break; }
     if (side === 1 ? x.high >= target : x.low <= target) { exit = target; reason = "meta"; break; }
+    /* Break-even: solo con el cierre de la vela; aplica desde la vela siguiente */
+    if (breakEven && !moved && side * (x.close - entry) >= risk) {
+      const be = entry + side * cost;
+      if (side * (be - cur) > 0) { cur = be; moved = true; }
+    }
   }
   if (exit === null) {
     if (j >= candles.length && j < k + maxBars) return { open: true, entry, stop, target };
@@ -628,14 +747,14 @@ function runBacktest(candles, minutes, asset, opts = {}) {
   for (let i = Math.max(59, window - 1); i < candles.length - 1; i++) {
     if (i <= busy) continue;
     let r;
-    try { r = analyzeCandles(candles.slice(Math.max(0, i - window + 1), i + 1), minutes, { ignoreFreshness: true }); }
+    try { r = analyzeCandles(candles.slice(Math.max(0, i - window + 1), i + 1), minutes, { ignoreFreshness: true, filters: opts.filters }); }
     catch { continue; }
     if (!r.ready) continue;
     const plan = calculateOrder(r);
     if (!plan) continue;
     const side = r.direction === "buy" ? 1 : -1, k = i + 1;
     const cost = costInPrice(asset, candles[k].open, costValue);
-    const t = simulateTrade(candles, k, side, plan.stopLoss, maxBars, cost);
+    const t = simulateTrade(candles, k, side, plan.stopLoss, maxBars, cost, !!opts.be);
     if (!t) { skipped++; continue; }
     const base = { signalTime: candles[i].datetime, entryTime: candles[k].datetime, side };
     if (t.open) { openTrade = { ...base, ...t }; break; }
@@ -643,6 +762,18 @@ function runBacktest(candles, minutes, asset, opts = {}) {
     trades.push({ ...base, ...t });
   }
   return { trades, openTrade, skipped, stats: backtestStats(trades), from: candles[0]?.datetime, to: candles[candles.length - 1]?.datetime, count: candles.length };
+}
+
+const OPT_VARIANTS = [
+  ["Base · 6 preguntas", {}],
+  ["+ EMA 200", { filters: { ema200: true } }],
+  ["+ ADX > 25", { filters: { adx: true } }],
+  ["+ Break-even 1R", { be: true }],
+  ["Las 3 juntas", { filters: { ema200: true, adx: true }, be: true }]
+];
+
+function compareOptimizations(candles, minutes, asset, opts = {}) {
+  return OPT_VARIANTS.map(([name, v]) => ({ name, res: runBacktest(candles, minutes, asset, { ...opts, ...v }) }));
 }
 
 function backtestStats(trades) {
@@ -660,6 +791,7 @@ function backtestStats(trades) {
     pf: loss > 0 ? gross / loss : null, dd, maxStreak, equity,
     targets: trades.filter(t => t.reason === "meta").length,
     stops: trades.filter(t => t.reason === "stop").length,
+    breakevens: trades.filter(t => t.reason === "BE").length,
     timeouts: trades.filter(t => t.reason === "tiempo").length
   };
 }
@@ -778,12 +910,50 @@ function engineTests() {
   test("Decimales por activo (JPY 3, oro 2)", () => formatPrice(150.12345, ASSETS["USD/JPY"].digits) === "150.123" && formatPrice(2400.567, ASSETS["XAU/USD"].digits) === "2400.57");
   test("Costo cripto en %", () => Math.abs(costInPrice(ASSETS["BTC/USDT"], 100000, 0.1) - 100) < 1e-9);
   test("Costo forex en pips", () => Math.abs(costInPrice(ASSETS["EUR/USD"], 1.1, 1.5) - 0.00015) < 1e-12);
+  test("Horario: sábado Forex cerrado, cripto abierto", () => !isMarketOpen("forex", Date.UTC(2026, 11, 5, 15)) && isMarketOpen("crypto", Date.UTC(2026, 11, 5, 15)));
+  test("Horario: domingo abre 17:00 Nueva York", () => !isMarketOpen("forex", Date.UTC(2026, 11, 6, 21, 30)) && isMarketOpen("forex", Date.UTC(2026, 11, 6, 22, 30)));
+  test("Horario: oro abre domingo 18:00 NY y pausa 17–18", () => !isMarketOpen("metals", Date.UTC(2026, 11, 6, 22, 30)) && !isMarketOpen("metals", Date.UTC(2026, 11, 9, 22, 30)) && isMarketOpen("metals", Date.UTC(2026, 11, 9, 23, 30)));
+  test("Horario: viernes cierra 17:00 NY", () => isMarketOpen("forex", Date.UTC(2026, 11, 11, 21, 30)) && !isMarketOpen("forex", Date.UTC(2026, 11, 11, 22, 30)));
+  test("Horario de verano (julio: cierre 21:00 UTC)", () => isMarketOpen("forex", Date.UTC(2026, 6, 10, 20, 30)) && !isMarketOpen("forex", Date.UTC(2026, 6, 10, 21, 30)));
+  test("AUTO reparte 760 créditos en 24 h (≈1.9 min)", () => { const p = autoPlan("forex", Date.UTC(2026, 11, 9, 0, 0), 760); return Math.abs(p.spacing - 86400000 / 760) < 1; });
+  test("AUTO oro descuenta la pausa diaria", () => Math.abs(autoPlan("metals", Date.UTC(2026, 11, 9, 0, 0), 760).openLeft - 23 * 3600000) < 1);
+  test("AUTO con mercado cerrado espera la apertura", () => { const p = autoPlan("forex", Date.UTC(2026, 11, 5, 15), 760); return p.closed && p.at > Date.UTC(2026, 11, 6, 22) && p.at < Date.UTC(2026, 11, 6, 22, 10); });
+  test("AUTO sin créditos espera al día siguiente", () => autoPlan("crypto", Date.UTC(2026, 11, 9, 15), 0).exhausted === true);
+  test("Optimizaciones apagadas = agente original", () => {
+    const b = demoCandles(15, 1200, 1.1, 5, Date.UTC(2026, 0, 1));
+    return JSON.stringify(runBacktest(b, 15, ASSETS["EUR/USD"], { cost: 1.5 })) ===
+           JSON.stringify(runBacktest(b, 15, ASSETS["EUR/USD"], { cost: 1.5, filters: {}, be: false }));
+  });
+  test("Opt. 1+2 agregan 2 preguntas (8 en total)", () => {
+    const r = analyzeCandles(demoCandles(15, 240, 1.1, 2, Date.UTC(2026, 0, 1)), 15, { ignoreFreshness: true, filters: { ema200: true, adx: true } });
+    return r.total === 8 && r.confirmations.filter(x => x.extra).length === 2;
+  });
+  test("Opt. 2: ADX alto en tendencia, bajo en lateral", () => {
+    const up = Array.from({ length: 80 }, (_, i) => c(1 + i * .01, 1 + i * .01 + .012, 1 + i * .01 - .002, 1 + i * .01 + .01, i * 900000));
+    const flat = Array.from({ length: 80 }, (_, i) => { const o = i % 2 ? 1.01 : 1; return c(o, 1.015, .995, i % 2 ? 1 : 1.01, i * 900000); });
+    return adx(up) > 40 && adx(flat) < 20;
+  });
+  test("Opt. 1: EMA 200 bloquea compra debajo de la línea", () => {
+    const r = analyzeCandles(demoCandles(15, 240, 1.1, 2, Date.UTC(2026, 0, 1)), 15, { ignoreFreshness: true, filters: { ema200: true } });
+    const x = r.confirmations.find(q => q.key === "ema200");
+    return r.direction === "neutral" ? x.ok === false : x.ok === (r.direction === "buy" ? r.last.close > r.ema200 : r.last.close < r.ema200);
+  });
+  test("Opt. 3: break-even convierte la pérdida en 0", () => {
+    const b = [c(1, 1.01, .99, 1), c(1, 1.15, 1.0, 1.12), c(1.12, 1.13, .95, .96), c(.96, .97, .85, .86)];
+    const be = simulateTrade(b, 0, 1, .9, 10, 0, true), no = simulateTrade(b, 0, 1, .9, 10, 0, false);
+    return be.reason === "BE" && Math.abs(be.r) < 1e-9 && no.reason === "stop" && Math.abs(no.r + 1) < 1e-9;
+  });
+  test("Opt. 3: break-even no se activa en la misma vela", () => {
+    const b = [c(1, 1.01, .99, 1), c(1, 1.15, .89, 1.12)];
+    return simulateTrade(b, 0, 1, .9, 10, 0, true).reason === "stop";
+  });
   return out;
 }
 
 if (typeof module !== "undefined") {
   module.exports = { ASSETS, INTERVALS, ema, emaSeries, rsi, macd, atr, findPivots, marketStructure, findBreakout, naiveBreakout,
-    findRetest, analyzeCandles, calculateOrder, aggregate10Minutes, simulateTrade, runBacktest, backtestStats, demoCandles, engineTests, parseDate };
+    findRetest, analyzeCandles, calculateOrder, aggregate10Minutes, simulateTrade, runBacktest, backtestStats, demoCandles, engineTests, parseDate,
+    isMarketOpen, openMsBetween, nextOpenTime, autoPlan, adx, compareOptimizations, OPTIMIZATIONS };
 }
 </script>
 
@@ -822,12 +992,21 @@ const Credits = {
 };
 
 const App = {
-  busy: false, requestId: 0, autoOn: false, autoTimer: null,
+  busy: false, requestId: 0, autoOn: false, autoTimer: null, nextAt: 0, backoffUntil: 0, wakeLock: null,
+  AUTO_RESERVE: 40, /* créditos que AUTO deja libres para ANALIZAR a mano y para el backtest */
 
   $(id) { return document.getElementById(id); },
   asset() { return ASSETS[this.$("symbol").value]; },
   interval() { return INTERVALS[this.$("timeframe").value]; },
   fmt(v, extra = 0) { return formatPrice(v, this.asset().digits + extra); },
+
+  opts() { return Object.assign({ ema200: false, adx: false, be: false }, Store.get("fja_opts", {})); },
+  filters() { const o = this.opts(); return { ema200: o.ema200, adx: o.adx }; },
+  totalChecks() { const o = this.opts(); return 6 + (o.ema200 ? 1 : 0) + (o.adx ? 1 : 0); },
+  activeOptsText() {
+    const o = this.opts(), on = OPTIMIZATIONS.filter(x => o[x.key]).map(x => x.name.slice(4));
+    return on.length ? "Optimizaciones activas: " + on.join(", ") : "Sin optimizaciones (agente base)";
+  },
 
   setStatus(text, cls) { const el = this.$("status"); el.textContent = text; el.className = cls; },
 
@@ -843,7 +1022,7 @@ const App = {
 
     if (this.$("source").value === "demo") {
       const seed = [...symbol + interval.api].reduce((a, ch) => a * 31 + ch.charCodeAt(0), 7);
-      return { candles: finish(demoCandles(interval.synthetic ? 5 : interval.minutes, rawSize, asset.demo, seed)), asset, interval, symbol };
+      return { candles: finish(demoCandles(interval.synthetic ? 5 : interval.minutes, rawSize, asset.demo, seed)), asset, interval, symbol, live: null };
     }
 
     const key = this.$("apiKey").value.trim();
@@ -859,7 +1038,7 @@ const App = {
     const json = await response.json();
     if (json.status === "error" || !Array.isArray(json.values)) {
       const code = Number(json.code);
-      if (code === 429) throw new Error("Twelve Data dice que se acabaron los créditos por ahora. Espera un minuto (o hasta mañana si usaste los 800).");
+      if (code === 429) { const err = new Error("Twelve Data dice que se acabaron los créditos por ahora. AUTO esperará y volverá a intentar."); err.code = 429; throw err; }
       if (code === 401) throw new Error("La API Key no es válida. Revísala en twelvedata.com.");
       if (code === 403) throw new Error("Tu plan de Twelve Data no incluye " + symbol + ". Prueba otro activo.");
       throw new Error(json.message || "Twelve Data no entregó velas.");
@@ -868,15 +1047,21 @@ const App = {
     let candles = json.values.map(v => ({ datetime: v.datetime, open: +v.open, high: +v.high, low: +v.low, close: +v.close }))
       .filter(c => [c.open, c.high, c.low, c.close].every(Number.isFinite))
       .sort((a, b) => parseDate(a.datetime) - parseDate(b.datetime));
-    return { candles: finish(candles), asset, interval, symbol };
+    const lastRaw = candles[candles.length - 1];
+    const closed = finish(candles);
+    const forming = lastRaw && Date.now() < parseDate(lastRaw.datetime).getTime() + (interval.synthetic ? 5 : interval.minutes) * 60000;
+    return { candles: closed, asset, interval, symbol, live: forming ? { price: lastRaw.close } : null };
   },
 
   liveSize() { return this.interval().synthetic ? 500 : LIVE_WINDOW + 1; },
 
   /* ---------- Análisis en vivo ---------- */
 
-  async update() {
+  autoCreditsLeft() { return Math.max(0, Credits.dailyLimit - this.AUTO_RESERVE - Credits.usedToday()); },
+
+  async update(fromAuto = false) {
     if (this.busy) return;
+    if (fromAuto && this.$("source").value === "live" && this.autoCreditsLeft() <= 0) return;
     const id = ++this.requestId;
     this.setBusy(true);
     this.setStatus("Consultando datos y analizando…", "neutral");
@@ -884,12 +1069,16 @@ const App = {
       const data = await this.fetchCandles(this.liveSize());
       if (id !== this.requestId) return;
       const candles = data.candles.slice(-LIVE_WINDOW);
-      const result = analyzeCandles(candles, data.interval.minutes);
+      const result = analyzeCandles(candles, data.interval.minutes, { filters: this.filters() });
       this.render(result);
+      this.$("livePrice").textContent = data.live
+        ? "Precio en vivo: " + this.fmt(data.live.price) + " · vela en formación (la señal solo usa velas cerradas)"
+        : "";
       this.setStatus("✓ Análisis completado" + (this.$("source").value === "demo" ? " · DATOS DE PRÁCTICA, no reales" : ""), "up");
       this.$("lastUpdate").textContent = "Actualizado: " + new Date().toLocaleString();
     } catch (e) {
       if (id !== this.requestId) return;
+      if (e.code === 429) this.backoffUntil = Date.now() + 5 * 60000;
       this.showError(e);
     } finally {
       this.setBusy(false);
@@ -900,6 +1089,7 @@ const App = {
     this.busy = on;
     this.$("analyzeBtn").disabled = on;
     this.$("btBtn").disabled = on;
+    this.$("optBtn").disabled = on;
   },
 
   showError(e) {
@@ -921,14 +1111,14 @@ const App = {
     this.$("lightG").className = kind === "pass" ? "on g" : "";
   },
 
-  moveRocket(percent, passed, active) {
+  moveRocket(percent, passed, active, total = this.totalChecks()) {
     const p = Math.min(100, Math.max(0, percent));
     this.$("rocketFill").style.width = p + "%";
     this.$("rocket").style.left = p + "%";
     this.$("rocketPercent").textContent = p + "%";
     this.$("rocket").classList.toggle("active", active);
-    this.$("score").textContent = passed + " / 6";
-    this.$("meter").style.width = (100 * passed / 6) + "%";
+    this.$("score").textContent = passed + " / " + total;
+    this.$("meter").style.width = (100 * passed / total) + "%";
   },
 
   render(r) {
@@ -936,7 +1126,7 @@ const App = {
     const buying = r.direction === "buy";
     const dirText = buying ? "ALCISTA ↑" : r.direction === "sell" ? "BAJISTA ↓" : "NEUTRAL →";
 
-    this.moveRocket(entering ? 100 : Math.min(r.progress, 95), r.passed, entering);
+    this.moveRocket(entering ? 100 : Math.min(r.progress, 95), r.passed, entering, r.total);
 
     this.$("price").textContent = this.fmt(r.last.close);
     this.$("candleTime").textContent = "Vela " + r.last.datetime + " UTC";
@@ -974,9 +1164,9 @@ const App = {
     const missing = r.confirmations.filter(c => !c.ok).map(c => c.name);
     if (entering) {
       this.setDecision("pass", buying ? "🚀 COMPRAR / BUY" : "🚀 VENDER / SELL",
-        "Seis filtros confirman " + (buying ? "COMPRA" : "VENTA") + " y el rebote ocurrió en la última vela.",
-        buying ? "¡Las 6 respuestas son sí! El precio subía, rompió el techo, volvió a tocarlo y rebotó hacia arriba."
-               : "¡Las 6 respuestas son sí! El precio bajaba, rompió el suelo, volvió a tocarlo y rebotó hacia abajo.",
+        r.total + " filtros confirman " + (buying ? "COMPRA" : "VENTA") + " y el rebote ocurrió en la última vela.",
+        buying ? "¡Las " + r.total + " respuestas son sí! El precio subía, rompió el techo, volvió a tocarlo y rebotó hacia arriba."
+               : "¡Las " + r.total + " respuestas son sí! El precio bajaba, rompió el suelo, volvió a tocarlo y rebotó hacia abajo.",
         buying ? "up" : "down");
       this.$("entry").textContent = this.fmt(order.entry);
       this.$("stopLoss").textContent = this.fmt(order.stopLoss);
@@ -986,11 +1176,11 @@ const App = {
       if (!r.fresh) {
         this.setDecision("stop", "⛔ NO ENTRAR", "Datos antiguos o mercado cerrado. Entrada bloqueada.",
           "La última vela es vieja. Puede que el mercado esté cerrado (por ejemplo, fin de semana en Forex).");
-      } else if (r.passed === 6) {
-        this.setDecision("wait", "⏳ ESPERAR", "6 de 6, pero el rebote no fue en la última vela.",
+      } else if (r.passed === r.total) {
+        this.setDecision("wait", "⏳ ESPERAR", r.total + " de " + r.total + ", pero el rebote no fue en la última vela.",
           "Llegamos tarde a este rebote. Mejor esperar el siguiente que perseguir el precio.");
       } else {
-        this.setDecision("wait", "⏳ ESPERAR", r.passed + " de 6 confirmaciones. Falta: " + missing.join(", ") + ".",
+        this.setDecision("wait", "⏳ ESPERAR", r.passed + " de " + r.total + " confirmaciones. Falta: " + missing.join(", ") + ".",
           "Faltan " + missing.length + (missing.length === 1 ? " paso" : " pasos") + ". El cohete no despega hasta tener todos. Esperar también es ganar.");
       }
       for (const id of ["entry", "stopLoss", "takeProfit"]) this.$(id).textContent = "—";
@@ -1050,7 +1240,8 @@ const App = {
       const data = await this.fetchCandles(raw);
       if (id !== this.requestId) return;
       await new Promise(r => setTimeout(r, 20));
-      const res = runBacktest(data.candles, data.interval.minutes, data.asset, { cost, maxBars });
+      const o = this.opts();
+      const res = runBacktest(data.candles, data.interval.minutes, data.asset, { cost, maxBars, filters: this.filters(), be: o.be });
       this.renderBacktest(res, data, cost);
     } catch (e) {
       if (id !== this.requestId) return;
@@ -1078,7 +1269,7 @@ const App = {
         `Si cada vez hubieras arriesgado 10 monedas, terminarías con ${s.net >= 0 ? "+" : ""}${(s.net * 10).toFixed(0)} monedas. ` +
         `Como ganas 2 cuando aciertas y pierdes 1 cuando fallas, necesitas acertar más de 1 de cada 3 (33%) para no perder.`;
 
-    let html = `<small>${data.symbol} · ${data.interval.label} · ${res.count.toLocaleString("es")} velas · ${String(res.from).slice(0, 16)} → ${String(res.to).slice(0, 16)} UTC · costo ${cost}${unit}${demo ? " · DATOS DE PRÁCTICA" : ""}</small>`;
+    let html = `<small>${data.symbol} · ${data.interval.label} · ${res.count.toLocaleString("es")} velas · ${String(res.from).slice(0, 16)} → ${String(res.to).slice(0, 16)} UTC · costo ${cost}${unit}${demo ? " · DATOS DE PRÁCTICA" : ""}<br>${this.activeOptsText()}</small>`;
     html += `<div class="metrics">
       <div class="metric"><small>Operaciones</small><b>${s.n}</b></div>
       <div class="metric"><small>Acierto</small><b>${s.winRate === null ? "—" : s.winRate.toFixed(1) + "%"}</b></div>
@@ -1086,7 +1277,7 @@ const App = {
       <div class="metric"><small>Profit factor</small><b>${f2(s.pf)}</b></div>
       <div class="metric"><small>Peor caída</small><b>${f2(s.dd)} R</b></div>
       <div class="metric"><small>Pérdidas seguidas</small><b>${s.maxStreak}</b></div>
-      <div class="metric"><small>Meta / Stop / Tiempo</small><b>${s.targets} / ${s.stops} / ${s.timeouts}</b></div>
+      <div class="metric"><small>Meta / Stop / BE / Tiempo</small><b>${s.targets} / ${s.stops} / ${s.breakevens} / ${s.timeouts}</b></div>
       <div class="metric"><small>Promedio</small><b>${f2(s.avg)} R</b></div>
     </div>`;
     html += `<p class="${cls}"><b>${verdict}</b></p><p class="kid">${kid}</p>`;
@@ -1098,6 +1289,78 @@ const App = {
     }
     html += `<p class="muted">No incluye deslizamiento ni comisiones distintas al costo indicado. Datos ya vistos: no es una validación independiente.</p>`;
     box.innerHTML = html;
+  },
+
+  /* ---------- Comparar las 3 optimizaciones ---------- */
+
+  renderOptList() {
+    const o = this.opts(), box = this.$("optList");
+    box.innerHTML = "";
+    for (const x of OPTIMIZATIONS) {
+      const g = document.createElement("div");
+      g.className = "gate";
+      g.innerHTML = '<div><b></b><small class="kid"></small><small></small></div><label class="use"><input type="checkbox"> Usar en vivo</label>';
+      g.querySelector("b").textContent = x.name;
+      g.querySelectorAll("small")[0].textContent = x.kid;
+      g.querySelectorAll("small")[1].textContent = x.tech;
+      const cb = g.querySelector("input");
+      cb.checked = !!o[x.key];
+      cb.addEventListener("change", () => {
+        Store.set("fja_opts", { ...this.opts(), [x.key]: cb.checked });
+        this.$("beNote").hidden = !this.opts().be;
+        this.moveRocket(0, 0, false);
+        this.setDecision("wait", "ESPERAR", this.activeOptsText() + ". Se aplica en la próxima consulta.",
+          "Cambiaste las reglas del cohete. Pulsa ANALIZAR o espera a AUTO.");
+      });
+      box.appendChild(g);
+    }
+    this.$("beNote").hidden = !o.be;
+  },
+
+  async compareOpts() {
+    if (this.busy) return;
+    const id = ++this.requestId, box = this.$("optResult");
+    const cost = Number(this.$("btCost").value), maxBars = Math.round(Number(this.$("btMaxBars").value));
+    if (!Number.isFinite(cost) || cost < 0 || !Number.isFinite(maxBars) || maxBars < 4) { box.textContent = "Revisa el costo y el máximo de velas del backtest."; return; }
+    const size = Number(this.$("btSize").value), raw = this.interval().synthetic ? Math.min(5000, size * 2) : size;
+    this.setBusy(true);
+    box.innerHTML = '<p class="neutral">Probando las 5 variantes con el mismo pasado…</p>';
+    try {
+      const data = await this.fetchCandles(raw);
+      if (id !== this.requestId) return;
+      await new Promise(r => setTimeout(r, 20));
+      this.renderCompare(compareOptimizations(data.candles, data.interval.minutes, data.asset, { cost, maxBars }), data, cost);
+    } catch (e) {
+      if (id !== this.requestId) return;
+      box.innerHTML = "";
+      const p = document.createElement("p");
+      p.className = "down"; p.textContent = "Error: " + e.message;
+      box.appendChild(p);
+    } finally {
+      this.setBusy(false);
+    }
+  },
+
+  renderCompare(items, data, cost) {
+    const f2 = v => Number.isFinite(v) ? v.toFixed(2) : "—", base = items[0].res.stats;
+    const unit = data.asset.costPct !== undefined ? "%" : " pips", demo = this.$("source").value === "demo";
+    const judge = s => s.n < 30 ? ["MUESTRA PEQUEÑA", "neutral"]
+      : s.net > base.net && (s.pf ?? 0) >= (base.pf ?? 0) ? ["MEJORA", "up"] : ["NO MEJORA", "down"];
+    const rows = items.map((x, i) => {
+      const s = x.res.stats, d = s.net - base.net, [txt, cls] = i ? judge(s) : ["REFERENCIA", "muted"];
+      return `<tr><td>${x.name}</td><td>${s.n}</td><td>${s.winRate === null ? "—" : s.winRate.toFixed(1) + "%"}</td>` +
+        `<td class="${s.net >= 0 ? "up" : "down"}">${s.net >= 0 ? "+" : ""}${f2(s.net)}</td><td>${f2(s.pf)}</td><td>${f2(s.dd)}</td>` +
+        `<td>${i ? (d >= 0 ? "+" : "") + f2(d) : "—"}</td><td class="${cls}">${txt}</td></tr>`;
+    }).join("");
+    const winners = items.slice(1).filter(x => judge(x.res.stats)[0] === "MEJORA");
+    const kid = winners.length
+      ? "En este pedazo del pasado mejoraron: " + winners.map(x => x.name).join(", ") + ". Antes de decir sí, pruébalas también con otro activo y otra temporalidad: si solo ganan aquí, puede ser suerte."
+      : "En este pedazo del pasado ninguna idea fue claramente mejor que el agente base (o hay pocas operaciones para saberlo). Quedarse con el base también es una buena decisión.";
+    this.$("optResult").innerHTML =
+      `<small>${data.symbol} · ${data.interval.label} · ${data.candles.length.toLocaleString("es")} velas · costo ${cost}${unit}${demo ? " · DATOS DE PRÁCTICA" : ""}</small>` +
+      `<div style="overflow-x:auto"><table class="bt-table"><thead><tr><th>Variante</th><th>Ops</th><th>Acierto</th><th>Resultado R</th><th>PF</th><th>Peor caída R</th><th>Δ vs base</th><th>Veredicto</th></tr></thead><tbody>${rows}</tbody></table></div>` +
+      `<p class="kid">${kid}</p>` +
+      `<p class="muted">"Mejora" exige al menos 30 operaciones, más resultado y un profit factor igual o mayor que el base. Elegir la mejor variante con datos ya vistos puede engañar (sobreajuste); no es una validación independiente ni garantiza el futuro.</p>`;
   },
 
   equitySvg(eq) {
@@ -1169,28 +1432,81 @@ const App = {
     this.$("chart").innerHTML = "";
     this.$("btResult").innerHTML = "";
     this.$("orderStatus").textContent = "Sin orden";
+    this.$("livePrice").textContent = "";
     this.updateTradingView();
-    if (this.autoOn) this.scheduleNext();
+    if (this.autoOn) { clearTimeout(this.autoTimer); this.autoTick(); }
   },
 
-  /* ---------- AUTO: una consulta por vela cerrada ---------- */
+  /* ---------- AUTO: reparte los créditos del día en las horas de mercado abierto ---------- */
+
+  duration(ms) {
+    const sec = Math.round(ms / 1000), m = Math.floor(sec / 60), s = sec % 60;
+    return m ? m + " min " + (s ? s + " s" : "") : s + " s";
+  },
 
   scheduleNext() {
     clearTimeout(this.autoTimer);
-    if (!this.autoOn) { this.$("nextUpdate").textContent = ""; return; }
-    const ms = this.interval().minutes * 60000, now = Date.now();
-    const next = Math.floor(now / ms) * ms + ms + 20000;
-    this.$("nextUpdate").textContent = "Próxima consulta automática: " + new Date(next).toLocaleTimeString();
-    this.autoTimer = setTimeout(async () => { await this.update(); this.scheduleNext(); }, next - now);
+    if (!this.autoOn) {
+      this.$("nextUpdate").textContent = "";
+      this.$("autoPlan").textContent = "AUTO apagado. Pulsa AUTO para que el agente trabaje solo.";
+      return;
+    }
+    const now = Date.now();
+    let at, text;
+    if (this.$("source").value === "demo") {
+      at = now + 30000;
+      text = "Práctica: se actualiza cada 30 s y no gasta créditos.";
+    } else {
+      const left = this.autoCreditsLeft(), plan = autoPlan(this.asset().market, now, left, 15000); /* máx. 4 por minuto: deja espacio para ANALIZAR a mano */
+      if (plan.closed) {
+        at = plan.at;
+        text = "😴 Mercado cerrado. El agente despierta solo al abrir: " + new Date(plan.at).toLocaleString() + ".";
+      } else if (plan.exhausted) {
+        at = plan.at;
+        text = "Se usaron los créditos de hoy. AUTO sigue solo después de las 00:00 UTC.";
+      } else {
+        at = plan.at;
+        const ms = this.interval().minutes * 60000, close = Math.floor(now / ms) * ms + ms + 20000;
+        if (close < at && close - now >= 15000) at = close; /* nunca se pierde el cierre de una vela */
+        text = "Plan de hoy: " + left + " créditos para " + (plan.openLeft / 3600000).toFixed(1) +
+               " h de mercado abierto → 1 consulta cada " + this.duration(plan.spacing) + ".";
+      }
+      if (this.backoffUntil > at) { at = this.backoffUntil; text += " (Pausa por límite de Twelve Data.)"; }
+    }
+    this.nextAt = at;
+    this.$("nextUpdate").textContent = "Próxima consulta automática: " + new Date(at).toLocaleTimeString();
+    this.$("autoPlan").textContent = text;
+    this.autoTimer = setTimeout(() => this.autoTick(), Math.max(1000, at - now));
+  },
+
+  async autoTick() {
+    if (this.autoOn) {
+      const live = this.$("source").value === "live";
+      if (!live || isMarketOpen(this.asset().market, Date.now())) await this.update(true);
+    }
+    this.scheduleNext();
+  },
+
+  async keepAwake(on) {
+    try {
+      if (on && "wakeLock" in navigator && document.visibilityState === "visible" && !this.wakeLock) {
+        this.wakeLock = await navigator.wakeLock.request("screen");
+        this.wakeLock.addEventListener("release", () => { this.wakeLock = null; });
+      } else if (!on && this.wakeLock) {
+        await this.wakeLock.release();
+        this.wakeLock = null;
+      }
+    } catch {}
   },
 
   toggleAuto() {
     this.autoOn = !this.autoOn;
+    Store.set("fja_auto", this.autoOn);
     const b = this.$("autoBtn");
     b.textContent = this.autoOn ? "AUTO ON" : "AUTO OFF";
     b.classList.toggle("active", this.autoOn);
-    if (this.autoOn) this.update();
-    this.scheduleNext();
+    this.keepAwake(this.autoOn);
+    if (this.autoOn) this.autoTick(); else this.scheduleNext();
   },
 
   /* ---------- Inicio ---------- */
@@ -1206,14 +1522,24 @@ const App = {
     this.$("autoBtn").addEventListener("click", () => this.toggleAuto());
     this.$("btBtn").addEventListener("click", () => this.backtest());
     this.$("testBtn").addEventListener("click", () => this.showTests());
+    this.$("optBtn").addEventListener("click", () => this.compareOpts());
     this.$("market").addEventListener("change", () => this.changeMarket());
     this.$("symbol").addEventListener("change", () => this.changeSelection());
     this.$("timeframe").addEventListener("change", () => this.changeSelection());
     this.$("source").addEventListener("change", () => this.changeSelection());
 
+    /* Si el celular o el navegador pausó la página, al volver se pone al día */
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible" || !this.autoOn) return;
+      this.keepAwake(true);
+      if (Date.now() >= this.nextAt - 1000) { clearTimeout(this.autoTimer); this.autoTick(); }
+    });
+
     Credits.render();
+    this.renderOptList();
     this.changeMarket();
     this.showTests();
+    if (Store.get("fja_auto", true)) this.toggleAuto(); else this.scheduleNext();
   }
 };
 
